@@ -131,28 +131,28 @@ fn entry() -> ! {
     let wait_pin_id = wait_pin.id().num;
     let mem_pg = pio_proc::pio_asm! {
         ".side_set 1 opt",
-        "    wait 1 gpio 25",
+        "    wait 1 gpio 25",     // wait for RESET
         "    nop side 1",
         ".wrap_target",
         "loop:",
-        "    wait 0 gpio 25",
-        "    jmp pin write",
+        "    wait 0 gpio 25",     // wait for nMREQ
+        "    jmp pin write",      // if nRD is HIGH, jump to write
         "read:",
-        "    in pins, 27 side 0", // read nRD + nRFSH + nMREQ + D7..0 + A15..0
+        "    in pins, 27 side 0", // read nRD + nMREQ + nRFSH + D[7:0] + A[15:0]
         "    push",
         "    mov osr ~ null",
-        "    out pindirs, 8",
+        "    out pindirs, 8",     // set D[7:0] to output
         "    pull block",
-        "    out pins, 8 side 1",
-        "    wait 1 gpio 25",
-        "    out pins, 8", // clear data bus
+        "    out pins, 8 side 1", // write D[7:0] to data bus
+        "    wait 1 gpio 25",     // wait for end of nMREQ
+        "    out pins, 8",        // clear data bus
         "    out pindirs, 8",
         "    jmp loop",
         "write:",
-        "    nop",
-        "    in pins, 27", // read nRD + nRFSH + nMREQ + D7..0 + A15..0
+        "    nop",                // when write, data bus delays
+        "    in pins, 27",        // read nRD + nMREQ + nRFSH + D[7:0] + A[15:0]
         "    push",
-        "    wait 1 gpio 25 side 1",
+        "    wait 1 gpio 25",     // wait for end of nMREQ
         ".wrap",
     };
 
@@ -186,6 +186,9 @@ fn core0_task<SM>((mut tx, mut rx): (Tx<SM>, Rx<SM>), mut fifo: SioFifo) -> !
 where
     SM: ValidStateMachine,
 {
+    const N_RD_MASK: u32 = 1 << 26;
+    const N_RFSH_MASK: u32 = 1 << 24;
+
     #[link_section = ".z80ram"]
     static mut RAM: MaybeUninit<[u8; RAM_SIZE]> = MaybeUninit::uninit();
     let ram = unsafe { RAM.write([0x00; RAM_SIZE]) };
@@ -193,15 +196,14 @@ where
     loop {
         if let Some(pins) = rx.read() {
             let addr = (pins & 0xFFFF) as usize;
-            if (pins & (1 << 26)) == 0 {
+            if pins & N_RD_MASK == 0 {
                 // READ
                 tx.write(ram[addr] as u32);
                 if addr == REG_RX {
                     ram[REG_DTR] = 0;
                 }
             } else {
-                // WRITE
-                if pins & (1 << 24) == 0 {
+                if pins & N_RFSH_MASK == 0 {
                     // RFSH
                     if ram[REG_DTR] == 0 {
                         if let Some(ch) = fifo.read() {
@@ -209,24 +211,22 @@ where
                             ram[REG_DTR] = 1;
                         }
                     }
-                    continue;
-                }
-                let data = ((pins >> 16) & 0xFF) as u8;
-                if addr == REG_TX {
-                    while !fifo.is_write_ready() {}
-                    fifo.write(data as u32);
                 } else {
-                    ram[addr] = data;
+                    // WRITE
+                    let data = (pins >> 16) as u8;
+                    if addr == REG_TX {
+                        while !fifo.is_write_ready() {}
+                        fifo.write(data as u32);
+                    } else {
+                        ram[addr] = data;
+                    }
                 }
             }
         }
     }
 }
 
-fn core1_task(
-    mut reset_pin: impl OutputPin,
-    usb_bus: UsbBusAllocator<UsbBus>,
-) -> ! {
+fn core1_task(mut reset_pin: impl OutputPin, usb_bus: UsbBusAllocator<UsbBus>) -> ! {
     #[link_section = ".z80reg"]
     static mut REG: MaybeUninit<[u8; 4]> = MaybeUninit::uninit();
     let reg = unsafe { REG.write([0x00; 4]) };
