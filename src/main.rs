@@ -54,6 +54,9 @@ fn entry() -> ! {
         &mut pac.RESETS,
     );
 
+    let mut reset_pin = pins.gpio29.into_push_pull_output();
+    reset_pin.set_low().unwrap();
+
     let mut mc = Multicore::new(&mut pac.PSM, &mut pac.PPB, &mut sio.fifo);
     let cores = mc.cores();
     let core1 = &mut cores[1];
@@ -67,12 +70,9 @@ fn entry() -> ! {
     ));
     core1
         .spawn(&mut core1_stack.mem, move || {
-            core1_task(usb_bus);
+            core1_task(reset_pin, usb_bus);
         })
         .unwrap();
-
-    let mut reset_pin = pins.gpio29.into_push_pull_output();
-    reset_pin.set_low().unwrap();
 
     let (mut pio, sm0, sm1, _, _) = pac.PIO0.split(&mut pac.RESETS);
 
@@ -86,7 +86,7 @@ fn entry() -> ! {
             ".wrap",
         };
         let installed = pio.install(&clk_pg.program).unwrap();
-        let (int, frac) = (5, 64); // 125MHz / 6.25 = 20MHz
+        let (int, frac) = (6, 64); // 125MHz / 6.25 = 20MHz
         let (mut sm, _, _tx) = hal::pio::PIOBuilder::from_program(installed)
             .set_pins(clk_pin_id, 1)
             .clock_divisor_fixed_point(int, frac)
@@ -95,6 +95,22 @@ fn entry() -> ! {
         sm.start();
     }
 
+    let a0_pin: Pin<_, FunctionPio0, _> = pins.gpio0.into_function();
+    let _a1_pin: Pin<_, FunctionPio0, _> = pins.gpio1.into_function();
+    let _a2_pin: Pin<_, FunctionPio0, _> = pins.gpio2.into_function();
+    let _a3_pin: Pin<_, FunctionPio0, _> = pins.gpio3.into_function();
+    let _a4_pin: Pin<_, FunctionPio0, _> = pins.gpio4.into_function();
+    let _a5_pin: Pin<_, FunctionPio0, _> = pins.gpio5.into_function();
+    let _a6_pin: Pin<_, FunctionPio0, _> = pins.gpio6.into_function();
+    let _a7_pin: Pin<_, FunctionPio0, _> = pins.gpio7.into_function();
+    let _a8_pin: Pin<_, FunctionPio0, _> = pins.gpio8.into_function();
+    let _a9_pin: Pin<_, FunctionPio0, _> = pins.gpio9.into_function();
+    let _a10_pin: Pin<_, FunctionPio0, _> = pins.gpio10.into_function();
+    let _a11_pin: Pin<_, FunctionPio0, _> = pins.gpio11.into_function();
+    let _a12_pin: Pin<_, FunctionPio0, _> = pins.gpio12.into_function();
+    let _a13_pin: Pin<_, FunctionPio0, _> = pins.gpio13.into_function();
+    let _a14_pin: Pin<_, FunctionPio0, _> = pins.gpio14.into_function();
+    let _a15_pin: Pin<_, FunctionPio0, _> = pins.gpio15.into_function();
     let d0_pin: Pin<_, FunctionPio0, _> = pins.gpio16.into_function();
     let _d1_pin: Pin<_, FunctionPio0, _> = pins.gpio17.into_function();
     let _d2_pin: Pin<_, FunctionPio0, _> = pins.gpio18.into_function();
@@ -107,6 +123,7 @@ fn entry() -> ! {
     let mreq_pin: Pin<_, FunctionPio0, PullUp> = pins.gpio25.into_function().into_pull_type();
     let rd_pin: Pin<_, FunctionPio0, PullUp> = pins.gpio26.into_function().into_pull_type();
     let wait_pin: Pin<_, FunctionPio0, _> = pins.gpio27.into_function();
+    let a0_pin_id = a0_pin.id().num;
     let d0_pin_id = d0_pin.id().num;
     let rfsh_pin_id = rfsh_pin.id().num;
     let mreq_pin_id = mreq_pin.id().num;
@@ -117,20 +134,25 @@ fn entry() -> ! {
         "    wait 1 gpio 25",
         "    nop side 1",
         ".wrap_target",
+        "loop:",
         "    wait 0 gpio 25",
-        "    jmp pin nonrfsh",
-        "    jmp next",
-        "nonrfsh:",
-        "    nop side 0",
-        "    in pins, 11", // read nRD + nRFSH + nMREQ + D0..7
+        "    jmp pin write",
+        "read:",
+        "    in pins, 27 side 0", // read nRD + nRFSH + nMREQ + D7..0 + A15..0
         "    push",
-        "    pull ifempty block",
+        "    mov osr ~ null",
         "    out pindirs, 8",
-        "    out pins, 8",
-        "next:",
-        "    wait 1 gpio 25 side 1",
+        "    pull block",
+        "    out pins, 8 side 1",
+        "    wait 1 gpio 25",
         "    out pins, 8", // clear data bus
         "    out pindirs, 8",
+        "    jmp loop",
+        "write:",
+        "    nop",
+        "    in pins, 27", // read nRD + nRFSH + nMREQ + D7..0 + A15..0
+        "    push",
+        "    wait 1 gpio 25 side 1",
         ".wrap",
     };
 
@@ -139,8 +161,8 @@ fn entry() -> ! {
     let (mut sm, rx, tx) = hal::pio::PIOBuilder::from_program(installed)
         .side_set_pin_base(wait_pin_id)
         .out_pins(d0_pin_id, 8)
-        .in_pin_base(d0_pin_id)
-        .jmp_pin(rfsh_pin_id)
+        .in_pin_base(a0_pin_id)
+        .jmp_pin(rd_pin_id)
         .clock_divisor_fixed_point(int, frac)
         .out_shift_direction(ShiftDirection::Right)
         .build(sm1);
@@ -152,38 +174,15 @@ fn entry() -> ! {
             (wait_pin_id, hal::pio::PinDir::Output),
         ]
         .into_iter()
+        .chain((0..16).map(|i| (a0_pin_id + i, hal::pio::PinDir::Input)))
         .chain((0..8).map(|i| (d0_pin_id + i, hal::pio::PinDir::Input))),
     );
     sm.start();
 
-    let _a0 = pins.gpio0.into_floating_input();
-    let _a1 = pins.gpio1.into_floating_input();
-    let _a2 = pins.gpio2.into_floating_input();
-    let _a3 = pins.gpio3.into_floating_input();
-    let _a4 = pins.gpio4.into_floating_input();
-    let _a5 = pins.gpio5.into_floating_input();
-    let _a6 = pins.gpio6.into_floating_input();
-    let _a7 = pins.gpio7.into_floating_input();
-    let _a8 = pins.gpio8.into_floating_input();
-    let _a9 = pins.gpio9.into_floating_input();
-    let _a10 = pins.gpio10.into_floating_input();
-    let _a11 = pins.gpio11.into_floating_input();
-    let _a12 = pins.gpio12.into_floating_input();
-    let _a13 = pins.gpio13.into_floating_input();
-    let _a14 = pins.gpio14.into_floating_input();
-    let _a15 = pins.gpio15.into_floating_input();
-
-    core0_task(reset_pin, (tx, rx), sio.fifo);
+    core0_task((tx, rx), sio.fifo);
 }
 
-const GPIO_IN_ADDR: u32 = 0xd0000000 + 0x004;
-const GPIO_IN_PTR: *const u32 = GPIO_IN_ADDR as *const u32;
-
-fn core0_task<SM>(
-    mut reset_pin: impl OutputPin,
-    (mut tx, mut rx): (Tx<SM>, Rx<SM>),
-    mut fifo: SioFifo,
-) -> !
+fn core0_task<SM>((mut tx, mut rx): (Tx<SM>, Rx<SM>), mut fifo: SioFifo) -> !
 where
     SM: ValidStateMachine,
 {
@@ -191,49 +190,47 @@ where
     static mut RAM: MaybeUninit<[u8; RAM_SIZE]> = MaybeUninit::uninit();
     let ram = unsafe { RAM.write([0x00; RAM_SIZE]) };
 
-    #[link_section = ".z80reg"]
-    static mut REG: MaybeUninit<[u8; 4]> = MaybeUninit::uninit();
-    let reg = unsafe { REG.write([0x00; 4]) };
-
     loop {
-        let is_run = unsafe { core::ptr::read_volatile(&reg[0] as *const u8) != 0 };
-        if is_run {
-            reset_pin.set_high().ok();
-        } else {
-            reset_pin.set_low().ok();
-        }
-
-        while let Some(in_pins) = rx.read() {
-            let gpio = unsafe { core::ptr::read_volatile(GPIO_IN_PTR) };
-            let addr = (gpio & 0xFFFF) as usize;
-            if (in_pins & 0b100_00000000) == 0 {
+        if let Some(pins) = rx.read() {
+            let addr = (pins & 0xFFFF) as usize;
+            if (pins & (1 << 26)) == 0 {
                 // READ
-                let value = ram[addr];
-                tx.write((value as u32) << 8 | 0xFF);
+                tx.write(ram[addr] as u32);
                 if addr == REG_RX {
                     ram[REG_DTR] = 0;
                 }
             } else {
                 // WRITE
-                tx.write(0);
-                let data = (in_pins & 0xFF) as u8;
+                if pins & (1 << 24) == 0 {
+                    // RFSH
+                    if ram[REG_DTR] == 0 {
+                        if let Some(ch) = fifo.read() {
+                            ram[REG_RX] = ch as u8;
+                            ram[REG_DTR] = 1;
+                        }
+                    }
+                    continue;
+                }
+                let data = ((pins >> 16) & 0xFF) as u8;
                 if addr == REG_TX {
+                    while !fifo.is_write_ready() {}
                     fifo.write(data as u32);
                 } else {
                     ram[addr] = data;
                 }
             }
         }
-        if ram[REG_DTR] == 0 {
-            if let Some(ch) = fifo.read() {
-                ram[REG_RX] = ch as u8;
-                ram[REG_DTR] = 1;
-            }
-        }
     }
 }
 
-fn core1_task(usb_bus: UsbBusAllocator<UsbBus>) -> ! {
+fn core1_task(
+    mut reset_pin: impl OutputPin,
+    usb_bus: UsbBusAllocator<UsbBus>,
+) -> ! {
+    #[link_section = ".z80reg"]
+    static mut REG: MaybeUninit<[u8; 4]> = MaybeUninit::uninit();
+    let reg = unsafe { REG.write([0x00; 4]) };
+
     let pac = unsafe { pac::Peripherals::steal() };
     let mut sio = Sio::new(pac.SIO);
     let mut serial = SerialPort::new(&usb_bus);
@@ -254,6 +251,13 @@ fn core1_task(usb_bus: UsbBusAllocator<UsbBus>) -> ! {
         if sio.fifo.is_read_ready() {
             let data = sio.fifo.read_blocking();
             serial.write(&[data as u8]).ok();
+        }
+
+        let is_run = unsafe { core::ptr::read_volatile(&reg[0] as *const u8) != 0 };
+        if is_run {
+            reset_pin.set_high().ok();
+        } else {
+            reset_pin.set_low().ok();
         }
     }
 }
